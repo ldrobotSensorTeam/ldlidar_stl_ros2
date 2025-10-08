@@ -19,6 +19,7 @@
 
 #include <time.h>
 #include <string.h>
+#include <pthread.h> // Resolved issue for Ubuntu 24.04 and ROS2 Jazzy Jalisco
 
 #ifndef LINUX
 #include <comutil.h>  
