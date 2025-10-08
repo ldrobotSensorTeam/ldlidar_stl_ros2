@@ -311,7 +311,7 @@ colcon build
 
 ## step 4: test
 
-> The code supports ubuntu 20.04 ros2 foxy version and above, using rviz2 visualization.
+> The code supports ubuntu 24.04 ros2 Jazzy Jalisco version, using rviz2 visualization.
 
 - new a terminal (Ctrl + Alt + T) and use Rviz2 tool(run command: `rviz2`) ,open the `ldlidar.rviz` file below the rviz2 folder of the readme file directory
 ```bash
