@@ -23,6 +23,7 @@
 #define __LIPKG_H
 
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <mutex>
@@ -85,11 +86,22 @@ class LiPkg {
   LidarStatus GetLidarStatus(void);
 
   void ClearDataProcessStatus(void) {
-    is_frame_ready_ = false;
+    ResetFrameReady();
     is_poweron_comm_normal_ = false;
     lidarstatus_ = LidarStatus::NORMAL;
     last_pkg_timestamp_ = 0;
     first_frame_ = true;
+    frame_tmp_.clear();
+    {
+      std::lock_guard<std::mutex> lg(mutex_lock2_);
+      laser_scan_data_.clear();
+    }
+    reset_frame_buffer_.store(false);
+  }
+
+  void RequestFrameBufferReset(void) {
+    reset_frame_buffer_.store(true);
+    ResetFrameReady();
   }
 
 
@@ -105,6 +117,7 @@ class LiPkg {
   std::function<uint64_t(void)> get_timestamp_;
   uint64_t last_pkg_timestamp_;
   bool first_frame_;
+  std::atomic<bool> reset_frame_buffer_;
 
   LiDARFrameTypeDef pkg_;
   Points2D frame_tmp_;

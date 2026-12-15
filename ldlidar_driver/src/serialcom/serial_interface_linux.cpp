@@ -132,22 +132,28 @@ bool SerialInterfaceLinux::ReadFromIO(uint8_t *rx_buf, uint32_t rx_buf_len,
     FD_SET(com_handle_, &read_fds);
     int r = pselect(com_handle_ + 1, &read_fds, NULL, NULL, &timeout, NULL);
     if (r < 0) {
-      // Select was interrupted
-      if (errno == EINTR) {
-        return false;
+      // Select was interrupted or serial fd error
+      if (errno != EINTR) {
+        usleep(10000);
       }
+      return false;
     } else if (r == 0) {  // timeout
       return false;
     }
 
     if (FD_ISSET(com_handle_, &read_fds)) {
       len = (int32_t)read(com_handle_, rx_buf, rx_buf_len);
-      if ((len != -1) && rx_len) {
+      if (len == 0 || (len < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+        // Avoid busy-spinning on disconnected serial device
+        usleep(10000);
+        return false;
+      }
+      if ((len > 0) && rx_len) {
         *rx_len = len;
       }
     }
   }
-  return len == -1 ? false : true;
+  return len > 0;
 }
 
 bool SerialInterfaceLinux::WriteToIo(const uint8_t *tx_buf, uint32_t tx_buf_len,

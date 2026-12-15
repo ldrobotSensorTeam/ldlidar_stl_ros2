@@ -67,7 +67,8 @@ LiPkg::LiPkg()
     measure_point_frequence_(4500),
     get_timestamp_(nullptr),
     last_pkg_timestamp_(0),
-    first_frame_(true) {
+    first_frame_(true),
+    reset_frame_buffer_(false) {
 
 }
 
@@ -144,6 +145,13 @@ bool LiPkg::AnalysisOne(uint8_t byte) {
 }
 
 bool LiPkg::Parse(const uint8_t *data, long len) {
+  static constexpr uint64_t kMaxPacketGapNs = 250000000ULL;  // 250 ms
+
+  if (reset_frame_buffer_.exchange(false)) {
+    frame_tmp_.clear();
+    last_pkg_timestamp_ = 0;
+  }
+
   for (int i = 0; i < len; i++) {
     if (AnalysisOne(data[i])) {
       is_poweron_comm_normal_ = true;
@@ -156,6 +164,13 @@ bool LiPkg::Parse(const uint8_t *data, long len) {
           continue;
         }
         uint64_t current_pack_stamp = get_timestamp_();
+        if (current_pack_stamp < last_pkg_timestamp_ ||
+            (current_pack_stamp - last_pkg_timestamp_) > kMaxPacketGapNs) {
+          // Clear stale points accumulated before a packet stall or backward clock jump
+          frame_tmp_.clear();
+          last_pkg_timestamp_ = current_pack_stamp;
+          continue;
+        }
         int pkg_point_number = POINT_PER_PACK;
         double pack_stamp_point_step =  
           static_cast<double>(current_pack_stamp - last_pkg_timestamp_) / static_cast<double>(pkg_point_number - 1);
@@ -215,9 +230,18 @@ bool LiPkg::AssemblePacket() {
       std::sort(tmp.begin(), tmp.end(), [](PointData a, PointData b) { return a.stamp < b.stamp; });
 
       if (tmp.size() > 0) {
+        const double speed_hz = GetSpeed();
+        const uint64_t max_frame_span_ns =
+          (speed_hz > 1.0)
+            ? std::max<uint64_t>(250000000ULL, static_cast<uint64_t>((1.5 / speed_hz) * 1e9))
+            : 500000000ULL;
+        const bool span_valid =
+          (tmp.back().stamp >= tmp.front().stamp) &&
+          ((tmp.back().stamp - tmp.front().stamp) <= max_frame_span_ns);
+
         if (first_frame_) {
           first_frame_ = false;
-        } else {
+        } else if (span_valid) {
           SetLaserScanData(tmp);
           SetFrameReady();
         }
@@ -227,7 +251,7 @@ bool LiPkg::AssemblePacket() {
         } else {
           frame_tmp_.erase(frame_tmp_.begin(), frame_tmp_.begin() + count);
         }
-        return true;
+        return span_valid;
       }
     }
     count++;

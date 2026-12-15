@@ -32,6 +32,9 @@ struct LaserScanSetting
   bool enable_angle_crop_func;
   double angle_crop_min;
   double angle_crop_max;
+  int min_valid_points;
+  double min_valid_ratio;
+  bool enable_filter;
 };
 
 #endif //__ROS_API_H__
