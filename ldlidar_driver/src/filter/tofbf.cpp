@@ -121,12 +121,14 @@ std::vector<PointData> Tofbf::NearFilter(
   if (group.empty()) return normal;
 
   // Connection 0 degree and 359 degree
-  auto first_item = group.front().front();
-  auto last_item = group.back().back();
-  if (fabs(first_item.angle + 360.f - last_item.angle) < angle_delta_up_limit &&
-      fabs(first_item.distance - last_item.distance) < last.distance * 0.03) {
-    group.front().insert(group.front().begin(), group.back().begin(), group.back().end());
-    group.erase(group.end() - 1);
+  if (group.size() > 1) {
+    auto first_item = group.front().front();
+    auto last_item = group.back().back();
+    if (fabs(first_item.angle + 360.f - last_item.angle) < angle_delta_up_limit &&
+        fabs(first_item.distance - last_item.distance) < last_item.distance * 0.03) {
+      group.front().insert(group.front().begin(), group.back().begin(), group.back().end());
+      group.erase(group.end() - 1);
+    }
   }
   // selection
   for (auto n : group) {
@@ -135,23 +137,6 @@ std::vector<PointData> Tofbf::NearFilter(
     if (n.size() > 15) {
       normal.insert(normal.end(), n.begin(), n.end());
       continue;
-    }
-
-    // Filter out those with few points
-    if (n.size() < 3) {
-      int c = 0;
-      for (auto m : n) {
-        c += m.intensity;
-      }
-      c /= n.size();
-      if (c < intensity_single_) {
-        for (auto& point: n) {
-          point.distance = 0;
-          point.intensity = 0;
-        }
-        normal.insert(normal.end(), n.begin(), n.end());
-        continue;
-      }
     }
 
     // Calculate the mean value of distance and intensity
@@ -163,6 +148,19 @@ std::vector<PointData> Tofbf::NearFilter(
     }
     intensity_avg /= n.size();
     dis_avg /= n.size();
+
+    // Filter out isolated stray points beyond close-obstacle safety range (500 mm).
+    // Preserve close-range returns so thin or dark nearby obstacles are not dropped.
+    if (n.size() < 3 && dis_avg >= 500.0) {
+      if (intensity_avg < intensity_single_) {
+        for (auto& point : n) {
+          point.distance = 0;
+          point.intensity = 0;
+        }
+        normal.insert(normal.end(), n.begin(), n.end());
+        continue;
+      }
+    }
 
     // High intensity, no filtering
     if (intensity_avg > intensity_low_) {

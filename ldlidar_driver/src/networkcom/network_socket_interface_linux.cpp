@@ -129,10 +129,11 @@ bool UDPSocketInterfaceLinux::RecvFromNet(uint8_t *rx_buf , uint32_t rx_buff_len
     FD_SET(com_sockfd_, &recv_fds);
     int ret = pselect(com_sockfd_ + 1, &recv_fds, NULL, NULL, &timeout, NULL);
     if (ret < 0) {
-      // select was interrputed
-      if (errno == EINTR) {
-        return false;
+      // select was interrupted or socket error
+      if (errno != EINTR) {
+        usleep(10000);
       }
+      return false;
     } else if (ret == 0) { 
       //  timeout
       return false;
@@ -362,62 +363,64 @@ bool TCPSocketInterfaceLinux::RecvFromNet(uint8_t *rx_buf , uint32_t rx_buff_len
   int32_t len = -1;
 
   if (IsCreated()) {
+    int32_t active_fd = -1;
     if (TCP_CLIENT == ncd_) {
-      //// io multiplexing
-      fd_set recv_fds;
-      FD_ZERO(&recv_fds);
-      FD_SET(com_sockfd_, &recv_fds);
-      int ret = pselect(com_sockfd_ + 1, &recv_fds, NULL, NULL, &timeout, NULL);
-      if (ret < 0) {
-        // select was interrputed
-        if (errno == EINTR) {
-          return false;
-        }
-      } else if (ret == 0) {
-        // timeout
-        return false;
-      }
-
-      if (FD_ISSET(com_sockfd_, &recv_fds)) {
-        len = (int32_t)recv(com_sockfd_, rx_buf, rx_buff_len, 0);
-        if ((len != -1) && (rx_len != nullptr)) {
-          *rx_len = len;
-        }
-      }
+      active_fd = com_sockfd_;
     } else if (TCP_SERVER == ncd_) {
-      fd_set recv_fds;
-      FD_ZERO(&recv_fds);
-      FD_SET(listend_client_sockfd_, &recv_fds);
-      int ret = pselect(listend_client_sockfd_ + 1, &recv_fds, NULL, NULL, &timeout, NULL);
-      if (ret < 0) {
-        // select was interrputed
-        if (errno == EINTR) {
-          return false;
-        }
-      } else if (ret == 0) {
-        // timeout
+      active_fd = listend_client_sockfd_;
+    }
+
+    if (active_fd < 0) {
+      recv_thread_exit_flag_ = true;
+      return false;
+    }
+
+    fd_set recv_fds;
+    FD_ZERO(&recv_fds);
+    FD_SET(active_fd, &recv_fds);
+    int ret = pselect(active_fd + 1, &recv_fds, NULL, NULL, &timeout, NULL);
+    if (ret < 0) {
+      if (errno != EINTR) {
+        LD_LOG_ERROR("TCP,pselect error: %s", strerror(errno));
+        recv_thread_exit_flag_ = true;
+      }
+      return false;
+    } else if (ret == 0) {
+      // timeout
+      return false;
+    }
+
+    if (FD_ISSET(active_fd, &recv_fds)) {
+      len = (int32_t)recv(active_fd, rx_buf, rx_buff_len, 0);
+      if (len == 0) {
+        // Peer closed TCP connection; exit recv loop instead of spinning on EOF
+        LD_LOG_ERROR("TCP,peer closed connection.","");
+        recv_thread_exit_flag_ = true;
         return false;
       }
-
-      if (FD_ISSET(listend_client_sockfd_, &recv_fds)) {
-        len = (int32_t)recv(listend_client_sockfd_, rx_buf, rx_buff_len, 0);
-        if ((len != -1) && (rx_len != nullptr)) {
-          *rx_len = len;
+      if (len < 0) {
+        if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+          LD_LOG_ERROR("TCP,recv error: %s", strerror(errno));
+          recv_thread_exit_flag_ = true;
         }
+        return false;
+      }
+      if (rx_len != nullptr) {
+        *rx_len = static_cast<uint32_t>(len);
       }
     }
   }
 
-  return ((len == -1) ? false : true);
+  return (len > 0);
 }
 
 bool TCPSocketInterfaceLinux::TransToNet(uint8_t *tx_buf, uint32_t tx_buff_len, uint32_t *tx_len) {
-  int32_t len = 1;
+  int32_t len = -1;
 
   if (IsCreated()) {
     if (TCP_CLIENT == ncd_) {
       len = (int32_t)send(com_sockfd_, tx_buf, tx_buff_len, 0);
-      if ((len != -1) && (tx_len == nullptr)) {
+      if ((len != -1) && (tx_len != nullptr)) {
         *tx_len = len;
       }
     } else if (TCP_SERVER == ncd_) {

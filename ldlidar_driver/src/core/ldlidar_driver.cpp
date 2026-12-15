@@ -95,6 +95,7 @@ bool LDLidarDriver::Start(LDType product_name,
     return false;
   }
 
+  last_pubdata_times_ = std::chrono::steady_clock::now();
   is_start_flag_ = true;
 
   SetIsOkStatus(true);
@@ -182,7 +183,15 @@ bool LDLidarDriver::Start(LDType product_name,
       }
       LDS_LOG_INFO("server host: create socket is ok.","");
       LDS_LOG_INFO("server host: wait client ack connect..","");
+      constexpr int64_t kUdpClientAckTimeoutMs = 10000;
+      auto ack_start = std::chrono::steady_clock::now();
       while (!comm_udp_network_->IsClientAck()) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - ack_start).count() >= kUdpClientAckTimeoutMs) {
+          LD_LOG_ERROR("server host: wait client ack connect timeout.","");
+          comm_udp_network_->CloseSocket();
+          return false;
+        }
         usleep(1000);
       }
     }
@@ -194,6 +203,7 @@ bool LDLidarDriver::Start(LDType product_name,
       break;
   }
   
+  last_pubdata_times_ = std::chrono::steady_clock::now();
   is_start_flag_ = true;
 
   SetIsOkStatus(true);
@@ -250,6 +260,7 @@ LidarStatus LDLidarDriver::GetLaserScanData(Points2D& dst, int64_t timeout) {
     }
     
     if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - last_pubdata_times_).count() > timeout) {
+      comm_pkg_->RequestFrameBufferReset();
       return LidarStatus::DATA_TIME_OUT;
     } else {
       return LidarStatus::DATA_WAIT;
@@ -270,12 +281,13 @@ LidarStatus LDLidarDriver::GetLaserScanData(LaserScan& dst, int64_t timeout) {
     Points2D recvpcd;
     if (comm_pkg_->GetLaserScanData(recvpcd)) {
       last_pubdata_times_ = std::chrono::steady_clock::now(); 
-      dst.stamp = recvpcd.front().stamp;
+      dst.stamp = recvpcd.empty() ? 0 : recvpcd.front().stamp;
       dst.points = recvpcd;
       return LidarStatus::NORMAL;
     }
     
     if (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - last_pubdata_times_).count() > timeout) {
+      comm_pkg_->RequestFrameBufferReset();
       return LidarStatus::DATA_TIME_OUT;
     } else {
       return LidarStatus::DATA_WAIT;
