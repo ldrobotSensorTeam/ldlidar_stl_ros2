@@ -317,3 +317,20 @@ colcon build
 ```bash
 rviz2
 ```
+
+## LD06 扫描时间 / LD06 scan timing
+
+在 LD06 节点的参数中设置 `acquisition_order: true` 可按采集顺序发布扫描。默认值为
+`false`，使用原有的发布时刻。启用后使用主机系统时间，不支持仿真时钟。
+当 `laser_scan_dir: true` 时，角度从 2π 递减到 0，光束时间递增。
+
+Set the LD06 node parameter `acquisition_order: true` to timestamp the first
+ray using interpolated host packet receipt times. The default is `false`
+(publication time). This mode requires the system clock. Serial and USB
+latency remain in the estimate. Polling at 250 Hz reduces handoff delay
+without changing the physical scan rate.
+
+With `laser_scan_dir: true`, bearings run from 2π down to 0. Consumers must
+support negative `angle_increment`. Use `angle_min + i * angle_increment`
+and `header.stamp + i * time_increment` for beam i. A missed revolution
+increases `scan_time` without stretching the next sweep's beam spacing.

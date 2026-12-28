@@ -58,6 +58,12 @@ add_executable(${PROJECT_NAME}_node
   ${LDLIDAR_DRI_NETWORK} 
   ${LDLIDAR_DRI_SERIAL}
 )
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_scan_clock test/test_scan_clock.cpp
+    ${LDLIDAR_DRI_DATARPC} ${LDLIDAR_DRI_FILTER})
+endif()
+
 ament_target_dependencies(${PROJECT_NAME}_node rclcpp sensor_msgs)
 target_link_libraries(${PROJECT_NAME}_node pthread)
 

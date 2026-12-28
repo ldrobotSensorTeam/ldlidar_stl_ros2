@@ -19,11 +19,13 @@
  * limitations under the License.
  */
 
+#include <algorithm>
 #include "ros2_api.h"
+#include "scan_clock.hpp"
 #include "ldlidar_driver.h"
 
 void  ToLaserscanMessagePublish(ldlidar::Points2D& src, double lidar_spin_freq, LaserScanSetting& setting,
-  rclcpp::Node::SharedPtr& node, rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr& lidarpub);
+  bool acquisition_order, rclcpp::Node::SharedPtr& node, rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr& lidarpub);
 
 uint64_t GetSystemTimeStamp(void);
 
@@ -33,7 +35,7 @@ int main(int argc, char **argv) {
   std::string product_name;
 	std::string topic_name;
 	std::string port_name;
-  int serial_port_baudrate;
+  int serial_port_baudrate = 230400;
   ldlidar::LDType type_name;
   LaserScanSetting setting;
 	setting.frame_id = "base_laser";
@@ -63,6 +65,17 @@ int main(int argc, char **argv) {
   node->get_parameter("enable_angle_crop_func", setting.enable_angle_crop_func);
   node->get_parameter("angle_crop_min", setting.angle_crop_min);
   node->get_parameter("angle_crop_max", setting.angle_crop_max);
+
+  const bool acquisition_order = node->declare_parameter<bool>(
+    "acquisition_order", false);
+  if (acquisition_order && (product_name != "LDLiDAR_LD06" ||
+      node->get_clock()->ros_time_is_active())) {
+    RCLCPP_ERROR(node->get_logger(),
+      "acquisition_order requires an LD06 and the host system clock");
+    return 1;
+  }
+  RCLCPP_INFO(node->get_logger(), "Scan clock: %s", acquisition_order ?
+    "first SDK point in acquisition order" : "legacy publication time");
 
   ldlidar::LDLidarDriver* ldlidarnode = new ldlidar::LDLidarDriver();
 
@@ -110,19 +123,21 @@ int main(int argc, char **argv) {
   rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr publisher = 
       node->create_publisher<sensor_msgs::msg::LaserScan>(topic_name, 10);
   
-  rclcpp::WallRate r(10); //10hz
+  // GetLaserScanData is nonblocking and retains only the latest sweep.
+  rclcpp::WallRate r(acquisition_order ? 250 : 10);
 
   ldlidar::Points2D laser_scan_points;
-  double lidar_scan_freq;
+  double lidar_scan_freq = 0.;
   RCLCPP_INFO(node->get_logger(), "Publish topic message:ldlidar scan data.");
   while (rclcpp::ok()) {
     switch (ldlidarnode->GetLaserScanData(laser_scan_points, 1500)){
       case ldlidar::LidarStatus::NORMAL: 
         ldlidarnode->GetLidarScanFreq(lidar_scan_freq);
-        ToLaserscanMessagePublish(laser_scan_points, lidar_scan_freq, setting, node, publisher);
+        ToLaserscanMessagePublish(laser_scan_points, lidar_scan_freq, setting, acquisition_order, node, publisher);
         break;
       case ldlidar::LidarStatus::DATA_TIME_OUT:
-        RCLCPP_ERROR(node->get_logger(), "get ldlidar data is time out, please check your lidar device.");
+        RCLCPP_ERROR_THROTTLE(node->get_logger(), *node->get_clock(), 2000,
+          "LDLiDAR data timeout, check the serial connection.");
         break;
       case ldlidar::LidarStatus::DATA_WAIT:
         break;
@@ -145,20 +160,32 @@ int main(int argc, char **argv) {
 }
 
 void  ToLaserscanMessagePublish(ldlidar::Points2D& src,  double lidar_spin_freq, LaserScanSetting& setting,
-  rclcpp::Node::SharedPtr& node, rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr& lidarpub) {
+  bool acquisition_order, rclcpp::Node::SharedPtr& node, rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr& lidarpub) {
   float angle_min, angle_max, range_min, range_max, angle_increment;
-  double scan_time;
-  rclcpp::Time start_scan_time;
-  static rclcpp::Time end_scan_time;
-  static bool first_scan = true;
-
-  start_scan_time = node->now();
-  scan_time = (start_scan_time.seconds() - end_scan_time.seconds());
-
-  if (first_scan) {
-    first_scan = false;
-    end_scan_time = start_scan_time;
+  static ldlidar::ScanClock clock;
+  static rclcpp::Time previous_publication;
+  ldlidar::ScanTiming timing;
+  if (src.size() < 2 || !std::isfinite(lidar_spin_freq) || lidar_spin_freq <= 0.) {
     return;
+  }
+  if (acquisition_order) {
+    // LiPkg sorts by its per-point host timestamps before handing off a turn.
+    if (!clock.measure(src.front().stamp, src.back().stamp, src.size(), lidar_spin_freq,
+                       GetSystemTimeStamp(), timing)) {
+      RCLCPP_WARN_THROTTLE(node->get_logger(), *node->get_clock(), 2000,
+        "Ignoring partial, stale, or non-monotonic LD scan");
+      return;
+    }
+  } else {
+    const auto now = node->now();
+    if (previous_publication.nanoseconds() == 0) {
+      previous_publication = now;
+      return;
+    }
+    timing.first_ns = now.nanoseconds();
+    timing.period_s = (now - previous_publication).seconds();
+    timing.step_s = timing.period_s / (src.size() - 1);
+    previous_publication = now;
   }
   // Adjust the parameters according to the demand
   angle_min = 0;
@@ -167,22 +194,17 @@ void  ToLaserscanMessagePublish(ldlidar::Points2D& src,  double lidar_spin_freq,
   range_max = 25;
   int beam_size = static_cast<int>(src.size());
   angle_increment = (angle_max - angle_min) / (float)(beam_size -1);
-  // Calculate the number of scanning points
-  if (lidar_spin_freq > 0) {
+  {
     sensor_msgs::msg::LaserScan output;
-    output.header.stamp = start_scan_time;
+    output.header.stamp = rclcpp::Time(static_cast<int64_t>(timing.first_ns));
     output.header.frame_id = setting.frame_id;
     output.angle_min = angle_min;
     output.angle_max = angle_max;
     output.range_min = range_min;
     output.range_max = range_max;
     output.angle_increment = angle_increment;
-    if (beam_size <= 1) {
-      output.time_increment = 0;
-    } else {
-      output.time_increment = static_cast<float>(scan_time / (double)(beam_size - 1));
-    }
-    output.scan_time = scan_time;
+    output.time_increment = static_cast<float>(timing.step_s);
+    output.scan_time = static_cast<float>(timing.period_s);
     // First fill all the data with Nan
     output.ranges.assign(beam_size, std::numeric_limits<float>::quiet_NaN());
     output.intensities.assign(beam_size, std::numeric_limits<float>::quiet_NaN());
@@ -205,40 +227,25 @@ void  ToLaserscanMessagePublish(ldlidar::Points2D& src,  double lidar_spin_freq,
 
       float angle = ANGLE_TO_RADIAN(dir_angle); // Lidar angle unit form degree transform to radian
       int index = static_cast<int>(ceil((angle - angle_min) / angle_increment));
-      if (index < beam_size) {
-        if (index < 0) {
-          RCLCPP_ERROR(node->get_logger(), "error index: %d, beam_size: %d, angle: %f, output.angle_min: %f, output.angle_increment: %f", 
-            index, beam_size, angle, angle_min, angle_increment);
-        }
-
-        if (setting.laser_scan_dir) {
-          int index_anticlockwise = beam_size - index - 1;
-          // If the current content is Nan, it is assigned directly
-          if (std::isnan(output.ranges[index_anticlockwise])) {
-            output.ranges[index_anticlockwise] = range;
-          } else { // Otherwise, only when the distance is less than the current
-                    //   value, it can be re assigned
-            if (range < output.ranges[index_anticlockwise]) {
-                output.ranges[index_anticlockwise] = range;
-            }
-          }
-          output.intensities[index_anticlockwise] = intensity;
-        } else {
-          // If the current content is Nan, it is assigned directly
-          if (std::isnan(output.ranges[index])) {
-            output.ranges[index] = range;
-          } else { // Otherwise, only when the distance is less than the current
-                  //   value, it can be re assigned
-            if (range < output.ranges[index]) {
-              output.ranges[index] = range;
-            }
-          }
-          output.intensities[index] = intensity;
-        }
+      if (index < 0 || index >= beam_size) {
+        continue;
+      }
+      if (setting.laser_scan_dir && !acquisition_order) {
+        index = beam_size - index - 1;
+      }
+      // Keep the intensity of the selected return when beams share a bin.
+      if (std::isnan(output.ranges[index]) || range < output.ranges[index]) {
+        output.ranges[index] = range;
+        output.intensities[index] = intensity;
       }
     }
+    if (acquisition_order && setting.laser_scan_dir) {
+      // LD06 spins clockwise. Keep beams in time order and express their
+      // original counterclockwise ROS bearings from 2*pi down to zero.
+      std::swap(output.angle_min, output.angle_max);
+      output.angle_increment = -angle_increment;
+    }
     lidarpub->publish(output);
-    end_scan_time = start_scan_time;
   } 
 }
 
