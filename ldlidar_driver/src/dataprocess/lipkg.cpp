@@ -156,9 +156,20 @@ bool LiPkg::Parse(const uint8_t *data, long len) {
           continue;
         }
         uint64_t current_pack_stamp = get_timestamp_();
-        int pkg_point_number = POINT_PER_PACK;
-        double pack_stamp_point_step =  
-          static_cast<double>(current_pack_stamp - last_pkg_timestamp_) / static_cast<double>(pkg_point_number - 1);
+        if (current_pack_stamp <= last_pkg_timestamp_ ||
+            (product_type_ == LDType::LD_06 &&
+             current_pack_stamp - last_pkg_timestamp_ > 50000000ULL)) {
+          // Never interpolate across a clock jump or a long serial stall.
+          frame_tmp_.clear();
+          first_frame_ = true;
+          last_pkg_timestamp_ = current_pack_stamp;
+          continue;
+        }
+        // A packet ends at its receive timestamp. Twelve new samples span
+        // twelve intervals since the previous packet's final sample. Interpolate
+        // the small delta as integers so adjacent packets never share an endpoint
+        // or round an epoch-sized double in opposite directions.
+        const uint64_t packet_ns = current_pack_stamp - last_pkg_timestamp_;
 
         speed_ = pkg_.speed; // Degrees per second
         timestamp_ = pkg_.timestamp; // In milliseconds
@@ -173,7 +184,7 @@ bool LiPkg::Parse(const uint8_t *data, long len) {
             data.angle -= 360.0;
           }
           data.intensity = pkg_.point[i].intensity;
-          data.stamp = static_cast<uint64_t>(last_pkg_timestamp_ + (pack_stamp_point_step * i));
+          data.stamp = last_pkg_timestamp_ + packet_ns * (i + 1) / POINT_PER_PACK;
           frame_tmp_.push_back(PointData(data.angle, data.distance, data.intensity, data.stamp));
         }
 
